@@ -51,8 +51,12 @@ document.getElementById("createFile").addEventListener('click', async function()
 
     existingData.clear();
     BM_map.clear();
-    document.getElementById("loading-overlay").style.display = "flex";
+    brandArr = [];
+    hardwareSet = [];
+    const loadingOverlay = document.getElementById("loading-overlay");
+    loadingOverlay.style.display = "flex";
 
+    try {
     let commandMode = document.getElementById("commandSelect").value
     let filePairings = []
     let dropDownElements = document.getElementsByClassName("filetypeDropdown")
@@ -129,8 +133,16 @@ document.getElementById("createFile").addEventListener('click', async function()
 
     }
 
-    downloadFile(downloadSheet); //trigger the download of the file
-    document.getElementById("loading-overlay").style.display = "none";// hide the loading overlay
+    await downloadFile(downloadSheet); //trigger the download of the file
+    } catch (error) {
+        console.error("Failed to create Matrixify file:", error);
+        alert(`ERROR: Failed to create Matrixify file. ${error.message}`);
+    } finally {
+        if(downloadSheet && downloadWorkbook.getWorksheet(downloadSheet.id)){
+            downloadWorkbook.removeWorksheet(downloadSheet.id);
+        }
+        loadingOverlay.style.display = "none";
+    }
 
 })
 
@@ -165,6 +177,9 @@ async function parseBM(file, skuCol, priceCol){
     workbook.eachSheet((worksheet) => {
         worksheet.eachRow((row, rowNumber) => {
             let SKU = row.values[skuCol] // find SKU
+            if (SKU === undefined || SKU === null || SKU === "") {
+                return;
+            }
             if(typeof SKU !== 'string'){ // if the SKU is not a string then convert it to a string
                 SKU = SKU.toString();
             }
@@ -173,25 +188,20 @@ async function parseBM(file, skuCol, priceCol){
             if(lastIndex <= 2){ // if the last index is the one after the BM- then it does not have a postfix and can just be added
                 //console.log("++ Adding SKU without postfix: " + SKU);
                 if(!BM_map.has(SKU)){ // if the SKU does not exist then create the first entry
-                    let price = null
-                    if(typeof(row.values[priceCol]) == 'object'){
-                        price = row.values[priceCol].result
-                    } else{
-                        price = row.values[priceCol]
-                    }
+                    let price = toValidPrice(row.values[priceCol])
                     SKU = "BM-".concat(SKU); // add the BM- prefix to the SKU
-                    BM_map.set(SKU, {'info': [{'code': '', 'price': price}]});
+                    if(price !== null){
+                        BM_map.set(SKU, {'info': [{'code': '', 'price': price}]});
+                    }
                 }
 
             } else{ 
 
                 let code = SKU.slice(lastIndex);
                 let prefix = SKU.slice(0,lastIndex);
-                let price = null
-                if(typeof(row.values[priceCol]) == 'object'){
-                    price = row.values[priceCol].result
-                } else{
-                    price = row.values[priceCol]
+                let price = toValidPrice(row.values[priceCol])
+                if(price === null){
+                    return;
                 }
                 
                 SKU = replaceCode(prefix, code);
@@ -202,11 +212,6 @@ async function parseBM(file, skuCol, priceCol){
                 //required to get the proper postfix (ie. C3NL <- PB)
                 let goodCode = SKU.slice(SKU.lastIndexOf("-")+1);
                 let goodPrefix = "BM-".concat(prefix);
-                if(goodPrefix.endsWith("W")){
-                    goodPrefix = goodPrefix.slice(0, -2); // remove the W from the end of the prefix
-                    goodPrefix = goodPrefix + "W"; // add the W back to the end of the prefix
-
-                }
                 if(BM_map.has(goodPrefix)){ // if the prefix exists then simply push a variation code to the info array
                     BM_map.get(goodPrefix).info.push({'code': goodCode, 'price': price});
                 } else{ // if the prefix does not exist then create a new object in the Map
@@ -255,6 +260,20 @@ function arrToStr(array){
     return array.join(",");
 }
 
+function toValidPrice(value, allowZero = false){
+    if (typeof value === "object" && value !== null && "result" in value) {
+        value = value.result;
+    }
+    if(value === null || value === undefined || value === ""){
+        return null;
+    }
+    if (typeof value === "string") {
+        value = value.replace(/[$,\s]/g, "");
+    }
+    const price = Number(value);
+    return Number.isFinite(price) && (allowZero ? price >= 0 : price > 0) ? price : null;
+}
+
 
 
 
@@ -296,7 +315,7 @@ async function handleExistingData(file){
                 }else{
 
                     let SKU = row.values[skuCol]
-                    let price = row.values[priceCol]
+                    let price = toValidPrice(row.values[priceCol])
                     let lastIndex = null;
                     let code = null;
                     let prefix = null;
@@ -317,34 +336,38 @@ async function handleExistingData(file){
                         SKU = replaceCode(prefix, code);
 
                 
-                        if(!existingData.has(prefix)){ // if the prefix (ie the SKU) does not exist then create the first entry
-                            if(code == "-C3NL"){
-                                //console.log("new prefix "+ prefix)      
-                                existingData.set(prefix, {'C3NL': price, 'C7NL': 0, 'diff': null})
-                            }
-                            if(["-C4NL", "-C7NL", "-C5NL", "-C10BNL"].includes(code)){
-                                //console.log("new prefix "+ prefix)    
-                                existingData.set(prefix, {'C3NL': 0, 'C7NL': price, 'diff': null})
-                            }
-                        }else{ // if the prefix exists then update the other value and the diff
-                            //console.log("EXISTING PREFIX " + prefix);
-                            if(code == "-C3NL" && existingData.get(prefix).C3NL == 0){ // if the C3NL price is not set then set it
-                                existingData.get(prefix).C3NL = price;
-                                let high = existingData.get(prefix).C7NL;
-                                let low = existingData.get(prefix).C3NL;
-                        
-                                existingData.get(prefix).diff = high-low;
-                                //console.log("DIFF FOR " + prefix + " IS " + existingData.get(prefix).diff);
+                        if(price === null){
+                            return;
+                        }
 
+                        if(!existingData.has(prefix)){
+                            existingData.set(prefix, {
+                                C3NL: 0,
+                                C4NL: 0,
+                                C7NL: 0,
+                                C5NL: 0,
+                                C10BNL: 0,
+                                diff: null,
+                                diffs: {}
+                            });
+                        }
+
+                        const existing = existingData.get(prefix);
+                        if(code == "-C3NL"){
+                            existing.C3NL = price;
+                        } else if(["-C4NL", "-C7NL", "-C5NL", "-C10BNL"].includes(code)){
+                            existing[code.slice(1)] = price;
+                        }
+
+                        if(existing.C3NL > 0){
+                            for(const finish of ["C4NL", "C7NL", "C5NL", "C10BNL"]){
+                                if(existing[finish] > 0){
+                                    existing.diffs[finish] = existing[finish] - existing.C3NL;
+                                }
                             }
-                            if(["-C4NL", "-C7NL", "-C5NL", "-C10BNL"].includes(code) && existingData.get(prefix).C7NL == 0){
-                                existingData.get(prefix).C7NL = price;
-                                let high = existingData.get(prefix).C7NL;
-                                let low = existingData.get(prefix).C3NL;
-                        
-                                existingData.get(prefix).diff = high-low;
-                                //console.log("DIFF FOR " + prefix + " IS " + existingData.get(prefix).diff)
-                            } 
+                            if(existing.diffs.C7NL !== undefined){
+                                existing.diff = existing.diffs.C7NL;
+                            }
                         }
                     }
 
@@ -399,6 +422,11 @@ async function writeFile(file, mode, map){
             }else{
                 
                 let SKU = row.values[skuCol]
+                if(SKU === undefined || SKU === null || SKU === ""){
+                    return;
+                }
+                SKU = String(SKU);
+                const outputSKU = SKU;
                 let price = row.values[priceCol]
                 let lastIndex = null;
                 let code = null;
@@ -417,7 +445,7 @@ async function writeFile(file, mode, map){
                     if(SKU.startsWith("101-")){
                         handleHardwareSet(SKU, mode, price, row.values[8]); // handle the hardware set separately (8 is tags)
                     } else if(SKU.startsWith("100-")){
-                       // console.log(" !! 100 Entry Hardware Skipped " + SKU + "!!");
+                        // Keep the existing price in the coverage pass below.
                     }else{
 
                         lastIndex = SKU.lastIndexOf("-"); //remove and convert the postfix code
@@ -428,9 +456,14 @@ async function writeFile(file, mode, map){
                                 //console.log("---SKU without postfix: " + SKU + " price: " + price);
                                 if(map.has(SKU)){ // if the SKU exists in the map then get the price from the map
                                     price = map.get(SKU).info[0].price; // get the price from the map
+                                    price = toValidPrice(price);
                                     price = checkOverrides(SKU, price); // check for overrides
-                                    downloadSheet.addRow({sku: SKU, price: price, command: mode, tagscommand: "MERGE", tags: arrToStr(tagsArr)}); //add the row to the worksheet
+                                    price = toValidPrice(price);
+                                    if(price !== null){
+                                        downloadSheet.addRow({sku: outputSKU, price: price, command: mode, tagscommand: "MERGE", tags: arrToStr(tagsArr)}); //add the row to the worksheet
+                                    }
                                 }
+
                             }
                         }
 
@@ -442,19 +475,29 @@ async function writeFile(file, mode, map){
                         if(map.has(prefix)){ // try to find the corresponding item in the good price map 
                             for(let i = 0; i< map.get(prefix).info.length; i++){
                                 if(map.get(prefix).info[i].code == "C3NL"){ // identify the base price using C3NL
-                                    newPrice = map.get(prefix).info[i].price // set the newPrice to the C3NL price
+                                    newPrice = toValidPrice(map.get(prefix).info[i].price) // set the newPrice to the C3NL price
                                 }
+
                             }
                         }
 
                         // if the current item being processed is a custom variant then take the C3NL price stored in newPrice and add the diff for this item before saving
                         if(["-C4NL", "-C7NL", "-C5NL", "-C10BNL"].includes(code)){ // if the code is one of the custom finishes, then set the price to the C3NL price plus the pre-calculated diff
                             //console.log("SKU: "+ prefix + "; existingData: "+ JSON.stringify(existingData.get(prefix))+ "Price: " + newPrice + "DIFF: " + existingData.get(prefix).diff )
-                            if(existingData.has(prefix)){
-                                newPrice = newPrice + (existingData.get(prefix).diff)
-                                //console.log(`%c ${SKU} +" " + ${existingData.get(prefix).diff} + "" +${newPrice}`,"color: green; font-weight: bold;");
-                                newPrice = checkOverrides(SKU, newPrice); // check for overrides
-                                downloadSheet.addRow({sku: SKU, price: newPrice, command: mode, tagscommand: "MERGE", tags: arrToStr(tagsArr)}); //add the row to the worksheet
+                            if(existingData.has(prefix) && newPrice !== null){
+                                const finish = code.slice(1);
+                                const finishDiff = existingData.get(prefix).diffs?.[finish];
+                                const diff = finishDiff ?? existingData.get(prefix).diff;
+                                if(Number.isFinite(diff)){
+                                    newPrice = toValidPrice(newPrice + diff);
+                                    //console.log(`%c ${SKU} +" " + ${existingData.get(prefix).diff} + "" +${newPrice}`,"color: green; font-weight: bold;");
+                                    newPrice = checkOverrides(outputSKU, newPrice); // check for overrides
+                                    newPrice = toValidPrice(newPrice);
+                                    if(newPrice !== null){
+                                        downloadSheet.addRow({sku: outputSKU, price: newPrice, command: mode, tagscommand: "MERGE", tags: arrToStr(tagsArr)}); //add the row to the worksheet
+                                    }
+
+                                }
                             }
                         }else{
                             if(map.has(prefix)){ // try to find the corresponding item in the good price map 
@@ -463,9 +506,13 @@ async function writeFile(file, mode, map){
                                 for (let item of map.get(prefix).info){
                                     if(prefix + "-" + item.code == SKU){
                                         //console.log(`%c ${SKU} + " "${JSON.stringify(item)}`,"color: green; font-weight: bold;");
-                                        newPrice = item.price; // set the newPrice to the price in the map
-                                        newPrice = checkOverrides(SKU, newPrice); // check for overrides
-                                        downloadSheet.addRow({sku: SKU, price: newPrice, command: mode, tagscommand: "MERGE", tags: arrToStr(tagsArr)}); //add the row to the worksheet
+                                        newPrice = toValidPrice(item.price); // set the newPrice to the price in the map
+                                        newPrice = checkOverrides(outputSKU, newPrice); // check for overrides
+                                        newPrice = toValidPrice(newPrice);
+                                        if(newPrice !== null){
+                                            downloadSheet.addRow({sku: outputSKU, price: newPrice, command: mode, tagscommand: "MERGE", tags: arrToStr(tagsArr)}); //add the row to the worksheet
+                                        }
+
                                     }
                                 }
                                 
@@ -476,6 +523,47 @@ async function writeFile(file, mode, map){
             }
         })
     })
+
+    const outputSkuCounts = new Map();
+    downloadSheet.eachRow((row, rowNumber) => {
+        if(rowNumber > 1 && row.values[1]){
+            const sku = String(row.values[1]);
+            outputSkuCounts.set(sku, (outputSkuCounts.get(sku) || 0) + 1);
+        }
+    });
+    const sourceSkuCounts = new Map();
+
+    workbook.eachSheet((worksheet) => {
+        if(worksheet.name.toLowerCase() !== "products"){
+            return;
+        }
+
+        worksheet.eachRow((row, rowNumber) => {
+            if(rowNumber === 1){
+                return;
+            }
+
+            const sourceSKU = row.values[skuCol];
+            const brand = row.values[6];
+            const existingPrice = toValidPrice(row.values[priceCol], true);
+            if(sourceSKU === undefined || sourceSKU === null || sourceSKU === "" ||
+                !brandArr.includes(brand) || existingPrice === null){
+                return;
+            }
+
+            const SKU = String(sourceSKU);
+
+            const sourceCount = (sourceSkuCounts.get(SKU) || 0) + 1;
+            sourceSkuCounts.set(SKU, sourceCount);
+            const outputCount = outputSkuCounts.get(SKU) || 0;
+            if(outputCount >= sourceCount){
+                return;
+            }
+
+            downloadSheet.addRow({sku: SKU, price: existingPrice, command: mode, tagscommand: "MERGE", tags: arrToStr(tagsArr)});
+            outputSkuCounts.set(SKU, outputCount + 1);
+        });
+    });
 
     console.log("WRITE COMPLETE")
     undefinedCount = 0;
@@ -640,7 +728,11 @@ if(!hardwareSet.includes(SKU)){
             let variant = SKU.slice(SKU.lastIndexOf("-")+1);
             let price = 0;
 
-            
+            if(!BM_map.has(knobSKU) || (plateSKU.startsWith("BM-8873")
+                ? (!BM_map.has("BM-8873-B") || !BM_map.has("BM-8873-D"))
+                : !BM_map.has(plateSKU))){
+                return;
+            }
 
             for (let item of BM_map.get(knobSKU).info){
                 if(["C4NL", "C5NL", "C7NL", "C10BNL"].includes(variant)){
@@ -687,6 +779,10 @@ if(!hardwareSet.includes(SKU)){
                 }
             }
 
+            if(!Number.isFinite(price) || price <= 0){
+                return;
+            }
+
             tagsArr.push(knobSKU)
             tagsArr.push(plateSKU)
 
@@ -730,15 +826,14 @@ async function populateOverrides(file){
 }
 
 
-function downloadFile(downloadSheet){
-
-    downloadWorkbook.xlsx.writeBuffer().then((buffer) => { //convert buffer to blob and trigger download
-            const blob = new Blob([buffer], {
-                type:
-                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-            });
-          saveAs(blob, 'SheetForge Export.xlsx'); // Trigger download
+async function downloadFile(downloadSheet){
+    try{
+        const buffer = await downloadWorkbook.xlsx.writeBuffer(); //convert buffer to blob and trigger download
+        const blob = new Blob([buffer], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         });
-    
-    downloadWorkbook.removeWorksheet(downloadSheet.id)// reset the worksheet for the next download
+        saveAs(blob, 'SheetForge Export.xlsx'); // Trigger download
+    } finally {
+        downloadWorkbook.removeWorksheet(downloadSheet.id)// reset the worksheet for the next download
+    }
 }

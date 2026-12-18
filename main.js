@@ -1,6 +1,7 @@
 const { app, BrowserWindow } = require('electron/main')
 const { ipcMain } = require('electron');
 const electron = require('electron')
+const path = require('node:path');
 const settings = require('electron-settings');
 const { autoUpdater, AppUpdater } = require('electron-updater');
 
@@ -28,7 +29,7 @@ if (require('electron-squirrel-startup')) {
     ...(process.platform !== 'darwin' ? { titleBarOverlay: true } : {}),
     icon: './src/images/Icon_V2',
     webPreferences: {
-      preload: '/src/preload.js',
+      preload: path.join(__dirname, 'src', 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
